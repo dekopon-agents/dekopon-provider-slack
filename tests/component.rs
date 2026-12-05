@@ -801,7 +801,7 @@ fn read_over_the_harness_response_cap_is_rejected_by_the_host_not_returned()
         panic!("an over-cap read must be HostCallRejected")
     };
     assert_eq!(capability.as_str(), "slack.canvas.read");
-    assert_eq!(reason, "byte-limit");
+    assert_eq!(reason.label(), "byte-limit");
     assert_eq!(failure.http_calls.len(), 1);
     Ok(())
 }

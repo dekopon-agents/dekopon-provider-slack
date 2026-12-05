@@ -24,7 +24,7 @@ DEKOPON_PROVIDER_COMPONENT="$PWD/slack-provider.wasm" cargo test --locked -p dek
 
 Local gate (not part of `ci / validate`): `RUSTDOCFLAGS="-D warnings" cargo doc --locked -p dekopon-slack-provider --no-deps`.
 
-Pins are exact (`rust-toolchain.toml`, wasm-tools 1.259.0); build.sh asserts reproducible bytes. Tests use offline decoded JSON fixtures, not live Slack.
+Pins are exact (`rust-toolchain.toml`, wasm-tools 1.264.0); build.sh asserts reproducible bytes. Tests use offline decoded JSON fixtures, not live Slack.
 
 ## Change rules
 
