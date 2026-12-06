@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.2] - 2026-12-06
+
+- Update the SDK and test harness to Dekopon 0.106.0 and patched Wasmtime.
+- Build releases with wasm-tools 1.264.0.
+
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
