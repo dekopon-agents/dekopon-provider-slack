@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.3] - 2026-12-08
+
+- `slack post` escapes &, < and > so the text is posted as written instead of being parsed as Slack markup.
+- serde_json 1.0.157 clears RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659.
+
 ## [0.2.2] - 2026-12-06
 
 - Update the SDK and test harness to Dekopon 0.106.0 and patched Wasmtime.
