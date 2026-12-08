@@ -180,6 +180,41 @@ fn post_component_sends_one_bounded_message_without_canvas_settings()
 }
 
 #[test]
+fn post_component_escapes_ampersand_and_angle_brackets_so_text_renders_literally()
+-> Result<(), Box<dyn std::error::Error>> {
+    let harness = Harness::<Slack>::get(component()).http(HttpScript::new(
+        "slack.com",
+        "POST",
+        reply(json!({"ok":true,"channel":"C123","ts":"124.000002"})),
+    ));
+    let origin = harness.origin().expect("script origin").to_owned();
+    let output = harness.settings(json!({"baseUrl":origin})).call(
+        "slack.post",
+        json!({"channel":"C123","text":"Vec<u8> & <!here>"}),
+    )?;
+    assert_eq!(output.status, 0, "{}", output.stderr);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout)?,
+        json!({"channel":"C123","ts":"124.000002"})
+    );
+    assert_eq!(output.http_calls.len(), 1);
+    let request = output.http_request.as_ref().expect("one recorded request");
+    assert_eq!(request.uri, format!("{origin}/api/chat.postMessage"));
+    assert_eq!(request.method, "POST");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&request.body)?,
+        json!({"channel":"C123","text":"Vec&lt;u8&gt; &amp; &lt;!here&gt;"})
+    );
+    assert!(
+        !request
+            .headers
+            .iter()
+            .any(|h| h.name.eq_ignore_ascii_case("authorization"))
+    );
+    Ok(())
+}
+
+#[test]
 fn post_refusal_and_uncertain_response() -> Result<(), Box<dyn std::error::Error>> {
     for (body, message) in [
         (

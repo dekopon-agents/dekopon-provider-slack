@@ -375,7 +375,12 @@ pub fn post_message(
     if input.thread_ts.as_deref().is_some_and(|ts| !valid_ts(ts)) {
         return Err(SlackError::InvalidTimestamp);
     }
-    let mut body = json!({"channel":input.channel,"text":input.text});
+    let text = input
+        .text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let mut body = json!({"channel":input.channel,"text":text});
     if let Some(ts) = &input.thread_ts {
         body["thread_ts"] = json!(ts);
     }
