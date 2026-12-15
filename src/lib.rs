@@ -21,6 +21,8 @@ pub struct SlackSettings {
     canvas_id: Option<String>,
     #[serde(default = "default_base", deserialize_with = "deserialize_base")]
     base_url: Base,
+    #[serde(default, deserialize_with = "deserialize_post_channels")]
+    post_channels: Option<Vec<String>>,
 }
 
 impl SlackSettings {
@@ -30,6 +32,21 @@ impl SlackSettings {
             .filter(|id| !id.trim().is_empty())
             .ok_or(SlackError::InvalidSettings)
     }
+}
+
+fn deserialize_post_channels<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    let channels = Option::<Vec<String>>::deserialize(deserializer)?;
+    if channels
+        .as_ref()
+        .is_some_and(|channels| channels.is_empty() || channels.iter().any(|c| c.trim().is_empty()))
+    {
+        return Err(serde::de::Error::custom(
+            "postChannels must list at least one non-empty channel ID",
+        ));
+    }
+    Ok(channels)
 }
 
 fn default_base() -> Base {
@@ -183,9 +200,13 @@ impl Capability for Post {
         (settings, http): Self::Needs,
         out: &mut Stdout,
     ) -> Result<(), Self::Error> {
-        let result = slack::post_message(&settings.into_inner().base_url, &input, |request| {
-            http.send(request)
-        })?;
+        let settings = settings.into_inner();
+        let result = slack::post_message(
+            &settings.base_url,
+            settings.post_channels.as_deref(),
+            &input,
+            |request| http.send(request),
+        )?;
         serde_json::to_writer(&mut *out, &result).map_err(|_| SlackError::InvalidResponse)?;
         out.write_all(b"\n")
             .map_err(|_| SlackError::InvalidResponse)?;
@@ -238,7 +259,12 @@ pub enum SlackError {
     MultipleBlocks,
     AccessDenied,
     HttpFailed,
-    InvalidTimestamp,
+    InvalidTimestamp(String),
+    ChannelNotAllowed {
+        channel: String,
+        allowed: Vec<String>,
+        invalid_thread_ts: Option<String>,
+    },
     PostRefused,
     TooLarge,
 }
@@ -260,12 +286,40 @@ impl fmt::Display for SlackError {
             }
             Self::AccessDenied => "canvas not accessible to this credential",
             Self::HttpFailed => "Slack request failed",
-            Self::InvalidTimestamp => "invalid Slack thread timestamp",
+            Self::InvalidTimestamp(word) => return not_a_timestamp(f, word),
+            Self::ChannelNotAllowed {
+                channel,
+                allowed,
+                invalid_thread_ts,
+            } => {
+                write!(
+                    f,
+                    "channel `{}` is not allowed; this agent posts to {} only",
+                    channel.escape_debug(),
+                    allowed.join(", ")
+                )?;
+                return match invalid_thread_ts {
+                    Some(word) => {
+                        f.write_str("; ")?;
+                        not_a_timestamp(f, word)
+                    }
+                    None => Ok(()),
+                };
+            }
             Self::PostRefused => "Slack refused the post",
             Self::TooLarge => "canvas exceeds the response size limit",
         })
     }
 }
+
+fn not_a_timestamp(f: &mut fmt::Formatter<'_>, word: &str) -> fmt::Result {
+    write!(
+        f,
+        "THREAD_TS `{}` is not a Slack timestamp; if it is part of the message, quote the whole message",
+        word.escape_debug()
+    )
+}
+
 impl Failure for SlackError {
     fn code(&self) -> Code {
         match self {
@@ -280,7 +334,8 @@ impl Failure for SlackError {
             Self::MultipleBlocks => Code::new("multiple-blocks").exiting(2),
             Self::AccessDenied => Code::new("access-denied"),
             Self::HttpFailed => Code::new("http-failed"),
-            Self::InvalidTimestamp => Code::new("invalid-timestamp"),
+            Self::InvalidTimestamp(_) => Code::new("invalid-timestamp"),
+            Self::ChannelNotAllowed { .. } => Code::new("channel-not-allowed"),
             Self::PostRefused => Code::new("post-refused"),
             Self::TooLarge => Code::new("too-large"),
         }

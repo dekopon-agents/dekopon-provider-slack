@@ -366,14 +366,23 @@ fn valid_ts(ts: &str) -> bool {
 
 pub fn post_message(
     base: &Base,
+    post_channels: Option<&[String]>,
     input: &PostInput,
     mut send: impl FnMut(Request) -> Result<Response, HttpError>,
 ) -> Result<PostResult, SlackError> {
     if input.channel.trim().is_empty() || input.text.trim().is_empty() {
         return Err(SlackError::InvalidInput);
     }
-    if input.thread_ts.as_deref().is_some_and(|ts| !valid_ts(ts)) {
-        return Err(SlackError::InvalidTimestamp);
+    let invalid_thread_ts = input.thread_ts.as_ref().filter(|ts| !valid_ts(ts)).cloned();
+    if let Some(allowed) = post_channels.filter(|allowed| !allowed.contains(&input.channel)) {
+        return Err(SlackError::ChannelNotAllowed {
+            channel: input.channel.clone(),
+            allowed: allowed.to_vec(),
+            invalid_thread_ts,
+        });
+    }
+    if let Some(word) = invalid_thread_ts {
+        return Err(SlackError::InvalidTimestamp(word));
     }
     let text = input
         .text
@@ -437,7 +446,7 @@ mod tests {
             (HttpErrorCode::Timeout, true),
         ] {
             let mut requests = Vec::new();
-            let result = post_message(&base, &input, |request| {
+            let result = post_message(&base, None, &input, |request| {
                 requests.push(request);
                 Err(HttpError {
                     code,

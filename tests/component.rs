@@ -1,7 +1,7 @@
 use dekopon_broker_host::BrokerHostError;
 use dekopon_provider_sdk::provider::{Request, Response};
 use dekopon_provider_sdk::{CommandRunOutcome, EffectKind, provider};
-use dekopon_provider_sdk_testkit::{Harness, HarnessError, HttpScript, Native, conformance};
+use dekopon_provider_sdk_testkit::{Harness, HarnessError, HttpScript, Native, Run, conformance};
 use dekopon_slack_provider::Slack;
 use serde_json::{Value, json};
 
@@ -295,13 +295,165 @@ fn malformed_thread_timestamp_refuses_before_http() -> Result<(), Box<dyn std::e
         json!({"channel":"C123","text":"hello","threadTs":"bad"}),
     )?;
     assert_eq!(output.status, 1);
-    assert!(
-        output.stderr.contains("invalid Slack thread timestamp"),
-        "{}",
-        output.stderr
+    assert_eq!(
+        output.stderr,
+        "THREAD_TS `bad` is not a Slack timestamp; if it is part of the message, quote the whole message\n"
     );
     assert!(output.http_calls.is_empty());
     Ok(())
+}
+
+fn propose_post(argv: &[&str]) -> Value {
+    let CommandRunOutcome::Proposed {
+        capability, input, ..
+    } = provider::command::<Slack>(
+        &argv.iter().copied().map(str::to_owned).collect::<Vec<_>>(),
+        false,
+    )
+    else {
+        panic!("{argv:?} must propose")
+    };
+    assert_eq!(capability.as_str(), "slack.post");
+    input
+}
+
+fn posting_harness() -> (Run<Slack>, String) {
+    let harness = Harness::<Slack>::get(component()).http(HttpScript::new(
+        "slack.com",
+        "POST",
+        reply(json!({"ok":true,"channel":"C0CCN4T1JLQ","ts":"124.000002"})),
+    ));
+    let origin = harness.origin().expect("script origin").to_owned();
+    (harness, origin)
+}
+
+#[test]
+fn post_outside_post_channels_names_every_allowed_channel_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    for (allowed, argv, message) in [
+        (
+            json!(["C0CCN4T1JLQ"]),
+            ["post", "C0CCN4T1JL", "hello"].as_slice(),
+            "channel `C0CCN4T1JL` is not allowed; this agent posts to C0CCN4T1JLQ only",
+        ),
+        (
+            json!(["C0CCN4T1JLQ", "C0SECONDCHAN"]),
+            ["post", "C0CCN4T1JL", "hello"].as_slice(),
+            "channel `C0CCN4T1JL` is not allowed; this agent posts to C0CCN4T1JLQ, C0SECONDCHAN only",
+        ),
+        (
+            json!(["C0CCN4T1JLQ"]),
+            ["post", "C0CCN4T1JL", "hello", "world"].as_slice(),
+            "channel `C0CCN4T1JL` is not allowed; this agent posts to C0CCN4T1JLQ only; THREAD_TS `world` is not a Slack timestamp; if it is part of the message, quote the whole message",
+        ),
+    ] {
+        let (harness, origin) = posting_harness();
+        let output = harness
+            .settings(json!({"baseUrl":origin,"postChannels":allowed}))
+            .call("slack.post", propose_post(argv))?;
+        assert_eq!(output.status, 1);
+        assert_eq!(output.stderr, format!("{message}\n"));
+        assert!(output.http_calls.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn post_to_a_listed_channel_posts_as_without_the_setting() -> Result<(), Box<dyn std::error::Error>>
+{
+    for allowed in [
+        json!(["C0CCN4T1JLQ"]),
+        json!(["C0SECONDCHAN", "C0CCN4T1JLQ"]),
+        Value::Null,
+    ] {
+        let (harness, origin) = posting_harness();
+        let output = harness
+            .settings(json!({"baseUrl":origin,"postChannels":allowed}))
+            .call(
+                "slack.post",
+                propose_post(&["post", "C0CCN4T1JLQ", "hello"]),
+            )?;
+        assert_eq!(output.status, 0, "{}", output.stderr);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout)?,
+            json!({"channel":"C0CCN4T1JLQ","ts":"124.000002"})
+        );
+        assert_eq!(output.http_calls.len(), 1);
+        let request = output.http_request.as_ref().expect("one recorded request");
+        assert_eq!(request.uri, format!("{origin}/api/chat.postMessage"));
+        assert_eq!(request.method, "POST");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&request.body)?,
+            json!({"channel":"C0CCN4T1JLQ","text":"hello"})
+        );
+        assert!(
+            !request
+                .headers
+                .iter()
+                .any(|h| h.name.eq_ignore_ascii_case("authorization"))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn empty_or_malformed_post_channels_refuse_as_invalid_settings_before_http()
+-> Result<(), Box<dyn std::error::Error>> {
+    for allowed in [
+        json!([]),
+        json!([""]),
+        json!(["C0CCN4T1JLQ", " "]),
+        json!("C0CCN4T1JLQ"),
+    ] {
+        let (harness, origin) = posting_harness();
+        let output = harness
+            .settings(json!({"baseUrl":origin,"postChannels":allowed}))
+            .call(
+                "slack.post",
+                propose_post(&["post", "C0CCN4T1JLQ", "hello"]),
+            )?;
+        assert_eq!(output.status, 1);
+        assert!(output.stderr.contains("settings"), "{}", output.stderr);
+        assert!(output.http_calls.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn unquoted_message_is_refused_quoting_its_second_word_not_joined_and_sends_nothing()
+-> Result<(), Box<dyn std::error::Error>> {
+    let input = propose_post(&["post", "C0000000000", "hello", "world"]);
+    assert_eq!(
+        input,
+        json!({"channel":"C0000000000","text":"hello","threadTs":"world"})
+    );
+    let (harness, origin) = posting_harness();
+    let output = harness
+        .settings(json!({"baseUrl":origin}))
+        .call("slack.post", input)?;
+    assert_eq!(output.status, 1);
+    assert_eq!(
+        output.stderr,
+        "THREAD_TS `world` is not a Slack timestamp; if it is part of the message, quote the whole message\n"
+    );
+    assert!(output.http_calls.is_empty());
+    Ok(())
+}
+
+#[test]
+fn native_post_help_says_to_quote_the_whole_message() {
+    let CommandRunOutcome::Rendered { stdout, status, .. } =
+        provider::command::<Slack>(&["post".into(), "--help".into()], false)
+    else {
+        panic!("help must render")
+    };
+    assert_eq!(status, 0);
+    assert!(
+        stdout.contains(
+            "Quote the whole message as one argument: slack post C0123456789 \"hello world\""
+        ),
+        "{stdout}"
+    );
 }
 
 #[test]
