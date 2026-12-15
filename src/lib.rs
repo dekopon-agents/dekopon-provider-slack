@@ -315,7 +315,7 @@ impl fmt::Display for SlackError {
 fn not_a_timestamp(f: &mut fmt::Formatter<'_>, word: &str) -> fmt::Result {
     write!(
         f,
-        "THREAD_TS `{}` is not a Slack timestamp; if it is part of the message, quote the whole message",
+        "THREAD_TS `{}` is not a Slack timestamp; THREAD_TS is optional, so leave it out to post at the top of the channel; if it is part of the message, quote the whole message as one argument",
         word.escape_debug()
     )
 }

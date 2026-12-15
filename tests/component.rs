@@ -297,7 +297,7 @@ fn malformed_thread_timestamp_refuses_before_http() -> Result<(), Box<dyn std::e
     assert_eq!(output.status, 1);
     assert_eq!(
         output.stderr,
-        "THREAD_TS `bad` is not a Slack timestamp; if it is part of the message, quote the whole message\n"
+        "THREAD_TS `bad` is not a Slack timestamp; THREAD_TS is optional, so leave it out to post at the top of the channel; if it is part of the message, quote the whole message as one argument\n"
     );
     assert!(output.http_calls.is_empty());
     Ok(())
@@ -344,7 +344,7 @@ fn post_outside_post_channels_names_every_allowed_channel_and_sends_nothing()
         (
             json!(["C0CCN4T1JLQ"]),
             ["post", "C0CCN4T1JL", "hello", "world"].as_slice(),
-            "channel `C0CCN4T1JL` is not allowed; this agent posts to C0CCN4T1JLQ only; THREAD_TS `world` is not a Slack timestamp; if it is part of the message, quote the whole message",
+            "channel `C0CCN4T1JL` is not allowed; this agent posts to C0CCN4T1JLQ only; THREAD_TS `world` is not a Slack timestamp; THREAD_TS is optional, so leave it out to post at the top of the channel; if it is part of the message, quote the whole message as one argument",
         ),
     ] {
         let (harness, origin) = posting_harness();
@@ -434,10 +434,50 @@ fn unquoted_message_is_refused_quoting_its_second_word_not_joined_and_sends_noth
     assert_eq!(output.status, 1);
     assert_eq!(
         output.stderr,
-        "THREAD_TS `world` is not a Slack timestamp; if it is part of the message, quote the whole message\n"
+        "THREAD_TS `world` is not a Slack timestamp; THREAD_TS is optional, so leave it out to post at the top of the channel; if it is part of the message, quote the whole message as one argument\n"
     );
     assert!(output.http_calls.is_empty());
     Ok(())
+}
+
+#[test]
+fn stray_word_after_quoted_message_is_refused_naming_both_leaving_it_out_and_quoting()
+-> Result<(), Box<dyn std::error::Error>> {
+    let input = propose_post(&["post", "C0000000000", "hello world", "decoy"]);
+    assert_eq!(
+        input,
+        json!({"channel":"C0000000000","text":"hello world","threadTs":"decoy"})
+    );
+    let (harness, origin) = posting_harness();
+    let output = harness
+        .settings(json!({"baseUrl":origin}))
+        .call("slack.post", input)?;
+    assert_eq!(output.status, 1);
+    for part in [
+        "THREAD_TS `decoy` is not a Slack timestamp",
+        "THREAD_TS is optional, so leave it out to post at the top of the channel",
+        "quote the whole message",
+    ] {
+        assert!(output.stderr.contains(part), "{}", output.stderr);
+    }
+    assert!(output.http_calls.is_empty());
+    assert!(output.http_request.is_none());
+    Ok(())
+}
+
+#[test]
+fn native_post_help_says_thread_ts_is_optional() {
+    let CommandRunOutcome::Rendered { stdout, status, .. } =
+        provider::command::<Slack>(&["post".into(), "--help".into()], false)
+    else {
+        panic!("help must render")
+    };
+    assert_eq!(status, 0);
+    assert!(
+        stdout.contains("[THREAD_TS]")
+            && stdout.contains("Optional; leave it out to post at the top of the channel"),
+        "{stdout}"
+    );
 }
 
 #[test]
