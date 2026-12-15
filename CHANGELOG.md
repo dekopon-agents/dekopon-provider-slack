@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.4] - 2026-12-15
+
+- Release builds are size-optimized: the component is about a third smaller, with no behavior change.
+
 ## [0.2.3] - 2026-12-08
 
 - `slack post` escapes &, < and > so the text is posted as written instead of being parsed as Slack markup.
