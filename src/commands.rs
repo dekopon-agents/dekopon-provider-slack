@@ -25,7 +25,7 @@ enum Command {
         text: String,
         #[arg(
             value_name = "THREAD_TS",
-            help = "Timestamp of the thread's parent message, such as 1712345678.123456"
+            help = "Optional; leave it out to post at the top of the channel. Timestamp of the thread's parent message, such as 1712345678.123456"
         )]
         thread_ts: Option<String>,
     },
