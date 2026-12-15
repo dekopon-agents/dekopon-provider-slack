@@ -14,12 +14,19 @@ pub struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(
+        about = "Post TEXT to CHANNEL, optionally as a reply in the thread THREAD_TS",
+        after_help = "Quote the whole message as one argument: slack post C0123456789 \"hello world\""
+    )]
     Post {
         #[arg(value_name = "CHANNEL")]
         channel: String,
-        #[arg(value_name = "TEXT")]
+        #[arg(value_name = "TEXT", help = "The whole message as one quoted argument")]
         text: String,
-        #[arg(value_name = "THREAD_TS")]
+        #[arg(
+            value_name = "THREAD_TS",
+            help = "Timestamp of the thread's parent message, such as 1712345678.123456"
+        )]
         thread_ts: Option<String>,
     },
     Canvas {
