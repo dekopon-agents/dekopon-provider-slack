@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.5] - 2026-12-22
+
+- New setting `postChannels`: the channel IDs `slack post` may use. A post to any other channel is refused before it is sent, and the refusal names the allowed channels and how to quote the message. Without the setting, nothing changes.
+- A third word that isn't a Slack timestamp now says that `THREAD_TS` is optional and how to quote the message.
+
 ## [0.2.4] - 2026-12-15
 
 - Release builds are size-optimized: the component is about a third smaller, with no behavior change.
