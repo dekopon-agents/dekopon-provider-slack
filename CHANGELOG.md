@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.0] - 2026-12-25
+
+- Follow the shared workflows at main (#19)
+
 ## [0.2.5] - 2026-12-22
 
 - New setting `postChannels`: the channel IDs `slack post` may use. A post to any other channel is refused before it is sent, and the refusal names the allowed channels and how to quote the message. Without the setting, nothing changes.
