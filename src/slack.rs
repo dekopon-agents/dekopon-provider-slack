@@ -227,17 +227,27 @@ fn strip_block_marker(mut line: &str) -> &str {
 }
 
 fn verification_probe(block: &str) -> Result<String, SlackError> {
-    let mut runs = vec![String::new()];
+    let mut probe = String::new();
+    let mut longest_len = 0;
+    let mut consider = |run: &str| {
+        let run = run.trim_matches(is_blank);
+        let len = run.chars().count();
+        if len > longest_len {
+            longest_len = len;
+            probe.clear();
+            probe.extend(run.chars().take(64));
+        }
+    };
+
+    let mut run = String::new();
     let mut chars = strip_block_marker(block).chars().peekable();
     while let Some(c) = chars.next() {
         match c {
             ']' if chars.peek() == Some(&'(') => {
                 chars.by_ref().find(|&c| c == ')');
-                runs.push(String::new());
             }
             '<' => {
                 chars.by_ref().find(|&c| c == '>');
-                runs.push(String::new());
             }
             ':' => {
                 let name = chars
@@ -247,26 +257,17 @@ fn verification_probe(block: &str) -> Result<String, SlackError> {
                 if name > 0 && chars.clone().nth(name) == Some(':') {
                     chars.nth(name);
                 }
-                runs.push(String::new());
             }
-            '*' | '_' | '`' | '~' | '[' | ']' | '>' | '!' | '\\' | '|' | '&' => {
-                runs.push(String::new());
+            '*' | '_' | '`' | '~' | '[' | ']' | '>' | '!' | '\\' | '|' | '&' => {}
+            c => {
+                run.push(c);
+                continue;
             }
-            c => runs.last_mut().expect("one run").push(c),
         }
+        consider(&run);
+        run.clear();
     }
-    let (longest, _) =
-        runs.iter()
-            .map(|run| run.trim_matches(is_blank))
-            .fold(("", 0), |(best, best_len), run| {
-                let len = run.chars().count();
-                if len > best_len {
-                    (run, len)
-                } else {
-                    (best, best_len)
-                }
-            });
-    let probe: String = longest.chars().take(64).collect();
+    consider(&run);
     if !probe.chars().any(char::is_alphanumeric) {
         return Err(SlackError::InvalidInput);
     }
@@ -611,6 +612,9 @@ mod tests {
             ("12. Twelfth item", "Twelfth item"),
             ("> > Quoted twice", "Quoted twice"),
             ("Ship **the provider fix** today", "the provider fix"),
+            ("ab**éé", "ab"),
+            ("ab**ééé", "ééé"),
+            ("ab** \téé ", "ab"),
             (
                 "See [the release plan](https://example.invalid/a-much-longer-url-path) now",
                 "the release plan",
@@ -623,6 +627,8 @@ mod tests {
         ] {
             assert_eq!(verification_probe(block).expect("probe"), probe, "{block}");
         }
+        let block = format!("{}**{}", "x".repeat(65), "é".repeat(66));
+        assert_eq!(verification_probe(&block).expect("probe"), "é".repeat(64));
         assert_eq!(
             verification_probe(&"x".repeat(80))
                 .expect("probe")
