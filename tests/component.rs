@@ -7,10 +7,11 @@ use serde_json::{Value, json};
 
 const CANVAS: &str = "F0SYNTHCANVAS";
 
-fn component() -> std::path::PathBuf {
-    std::env::var_os("DEKOPON_PROVIDER_COMPONENT")
-        .expect("DEKOPON_PROVIDER_COMPONENT must name the freshly built component")
-        .into()
+macro_rules! component {
+    () => {
+        std::env::var_os("DEKOPON_PROVIDER_COMPONENT")
+            .expect("DEKOPON_PROVIDER_COMPONENT must name the freshly built component")
+    };
 }
 
 fn assert_read_request(request: &Request, origin: &str) -> Result<(), serde_json::Error> {
@@ -40,7 +41,7 @@ fn reply(value: Value) -> Response {
 #[test]
 fn manifest_declares_four_separate_capabilities_with_a_closed_read_only_read()
 -> Result<(), Box<dyn std::error::Error>> {
-    conformance::<Slack>(component())?;
+    conformance::<Slack>(component!())?;
     let manifest = provider::manifest::<Slack>()?;
     assert_eq!(manifest.capabilities.len(), 4);
     let read = &manifest.capabilities[3];
@@ -147,7 +148,7 @@ fn post_component_sends_one_bounded_message_without_canvas_settings()
             json!({"channel":"C123","text":"hello","thread_ts":"123.000001"}),
         ),
     ] {
-        let harness = Harness::<Slack>::get(component()).http(HttpScript::new(
+        let harness = Harness::<Slack>::get(component!()).http(HttpScript::new(
             "slack.com",
             "POST",
             reply(json!({"ok":true,"channel":"C123","ts":"124.000002"})),
@@ -182,7 +183,7 @@ fn post_component_sends_one_bounded_message_without_canvas_settings()
 #[test]
 fn post_component_escapes_ampersand_and_angle_brackets_so_text_renders_literally()
 -> Result<(), Box<dyn std::error::Error>> {
-    let harness = Harness::<Slack>::get(component()).http(HttpScript::new(
+    let harness = Harness::<Slack>::get(component!()).http(HttpScript::new(
         "slack.com",
         "POST",
         reply(json!({"ok":true,"channel":"C123","ts":"124.000002"})),
@@ -230,7 +231,7 @@ fn post_refusal_and_uncertain_response() -> Result<(), Box<dyn std::error::Error
             "Slack result could not be verified",
         ),
     ] {
-        let harness = Harness::<Slack>::get(component()).http(HttpScript::new(
+        let harness = Harness::<Slack>::get(component!()).http(HttpScript::new(
             "slack.com",
             "POST",
             reply(body),
@@ -290,7 +291,7 @@ fn native_post_requires_no_canvas_setting() -> Result<(), Box<dyn std::error::Er
 
 #[test]
 fn malformed_thread_timestamp_refuses_before_http() -> Result<(), Box<dyn std::error::Error>> {
-    let output = Harness::<Slack>::get(component()).call(
+    let output = Harness::<Slack>::get(component!()).call(
         "slack.post",
         json!({"channel":"C123","text":"hello","threadTs":"bad"}),
     )?;
@@ -303,28 +304,29 @@ fn malformed_thread_timestamp_refuses_before_http() -> Result<(), Box<dyn std::e
     Ok(())
 }
 
-fn propose_post(argv: &[&str]) -> Value {
-    let CommandRunOutcome::Proposed {
-        capability, input, ..
-    } = provider::command::<Slack>(
+fn propose_post(argv: &[&str]) -> Result<Value, CommandRunOutcome> {
+    let outcome = provider::command::<Slack>(
         &argv.iter().copied().map(str::to_owned).collect::<Vec<_>>(),
         false,
-    )
+    );
+    let CommandRunOutcome::Proposed {
+        capability, input, ..
+    } = outcome
     else {
-        panic!("{argv:?} must propose")
+        return Err(outcome);
     };
     assert_eq!(capability.as_str(), "slack.post");
-    input
+    Ok(input)
 }
 
-fn posting_harness() -> (Run<Slack>, String) {
-    let harness = Harness::<Slack>::get(component()).http(HttpScript::new(
+fn posting_harness(component: impl AsRef<std::path::Path>) -> Option<(Run<Slack>, String)> {
+    let harness = Harness::<Slack>::get(component).http(HttpScript::new(
         "slack.com",
         "POST",
         reply(json!({"ok":true,"channel":"C0CCN4T1JLQ","ts":"124.000002"})),
     ));
-    let origin = harness.origin().expect("script origin").to_owned();
-    (harness, origin)
+    let origin = harness.origin()?.to_owned();
+    Some((harness, origin))
 }
 
 #[test]
@@ -347,10 +349,10 @@ fn post_outside_post_channels_names_every_allowed_channel_and_sends_nothing()
             "channel `C0CCN4T1JL` is not allowed; this agent posts to C0CCN4T1JLQ only; THREAD_TS `world` is not a Slack timestamp; THREAD_TS is optional, so leave it out to post at the top of the channel; if it is part of the message, quote the whole message as one argument",
         ),
     ] {
-        let (harness, origin) = posting_harness();
+        let (harness, origin) = posting_harness(component!()).expect("script origin");
         let output = harness
             .settings(json!({"baseUrl":origin,"postChannels":allowed}))
-            .call("slack.post", propose_post(argv))?;
+            .call("slack.post", propose_post(argv).expect("post must propose"))?;
         assert_eq!(output.status, 1);
         assert_eq!(output.stderr, format!("{message}\n"));
         assert!(output.http_calls.is_empty());
@@ -366,12 +368,12 @@ fn post_to_a_listed_channel_posts_as_without_the_setting() -> Result<(), Box<dyn
         json!(["C0SECONDCHAN", "C0CCN4T1JLQ"]),
         Value::Null,
     ] {
-        let (harness, origin) = posting_harness();
+        let (harness, origin) = posting_harness(component!()).expect("script origin");
         let output = harness
             .settings(json!({"baseUrl":origin,"postChannels":allowed}))
             .call(
                 "slack.post",
-                propose_post(&["post", "C0CCN4T1JLQ", "hello"]),
+                propose_post(&["post", "C0CCN4T1JLQ", "hello"]).expect("post must propose"),
             )?;
         assert_eq!(output.status, 0, "{}", output.stderr);
         assert_eq!(
@@ -405,12 +407,12 @@ fn empty_or_malformed_post_channels_refuse_as_invalid_settings_before_http()
         json!(["C0CCN4T1JLQ", " "]),
         json!("C0CCN4T1JLQ"),
     ] {
-        let (harness, origin) = posting_harness();
+        let (harness, origin) = posting_harness(component!()).expect("script origin");
         let output = harness
             .settings(json!({"baseUrl":origin,"postChannels":allowed}))
             .call(
                 "slack.post",
-                propose_post(&["post", "C0CCN4T1JLQ", "hello"]),
+                propose_post(&["post", "C0CCN4T1JLQ", "hello"]).expect("post must propose"),
             )?;
         assert_eq!(output.status, 1);
         assert!(output.stderr.contains("settings"), "{}", output.stderr);
@@ -422,12 +424,13 @@ fn empty_or_malformed_post_channels_refuse_as_invalid_settings_before_http()
 #[test]
 fn unquoted_message_is_refused_quoting_its_second_word_not_joined_and_sends_nothing()
 -> Result<(), Box<dyn std::error::Error>> {
-    let input = propose_post(&["post", "C0000000000", "hello", "world"]);
+    let input =
+        propose_post(&["post", "C0000000000", "hello", "world"]).expect("post must propose");
     assert_eq!(
         input,
         json!({"channel":"C0000000000","text":"hello","threadTs":"world"})
     );
-    let (harness, origin) = posting_harness();
+    let (harness, origin) = posting_harness(component!()).expect("script origin");
     let output = harness
         .settings(json!({"baseUrl":origin}))
         .call("slack.post", input)?;
@@ -443,12 +446,13 @@ fn unquoted_message_is_refused_quoting_its_second_word_not_joined_and_sends_noth
 #[test]
 fn stray_word_after_quoted_message_is_refused_naming_both_leaving_it_out_and_quoting()
 -> Result<(), Box<dyn std::error::Error>> {
-    let input = propose_post(&["post", "C0000000000", "hello world", "decoy"]);
+    let input =
+        propose_post(&["post", "C0000000000", "hello world", "decoy"]).expect("post must propose");
     assert_eq!(
         input,
         json!({"channel":"C0000000000","text":"hello world","threadTs":"decoy"})
     );
-    let (harness, origin) = posting_harness();
+    let (harness, origin) = posting_harness(component!()).expect("script origin");
     let output = harness
         .settings(json!({"baseUrl":origin}))
         .call("slack.post", input)?;
@@ -498,7 +502,7 @@ fn native_post_help_says_to_quote_the_whole_message() {
 
 #[test]
 fn lookup_returns_every_section_id_without_content() -> Result<(), Box<dyn std::error::Error>> {
-    let harness = Harness::<Slack>::get(component()).http(HttpScript::new(
+    let harness = Harness::<Slack>::get(component!()).http(HttpScript::new(
         "slack.com",
         "POST",
         reply(json!({"ok":true,"sections":[{"id":"temp:C:one"},{"id":"temp:C:two"}]})),
@@ -588,7 +592,7 @@ fn malformed_canvas_settings_refuse_before_http() -> Result<(), Box<dyn std::err
         Some(json!({"canvasId":CANVAS,"baseUrl":"https://-slack.com"})),
         Some(json!({"canvasId":CANVAS,"baseUrl":"https://127.0.0.1"})),
     ] {
-        let mut harness = Harness::<Slack>::get(component());
+        let mut harness = Harness::<Slack>::get(component!());
         if let Some(settings) = settings {
             harness = harness.settings(settings);
         }
@@ -610,7 +614,7 @@ fn empty_lookup_query_and_replace_match_refuse_before_http()
             json!({"sectionMatch":"  ","markdown":"New"}),
         ),
     ] {
-        let output = Harness::<Slack>::get(component())
+        let output = Harness::<Slack>::get(component!())
             .settings(json!({"canvasId":CANVAS}))
             .call(capability, input)?;
         assert_eq!(output.status, 2, "{}", output.stderr);
@@ -641,7 +645,7 @@ fn zero_matches_and_inaccessible_canvas_refuse() -> Result<(), Box<dyn std::erro
             "request failed",
         ),
     ] {
-        let harness = Harness::<Slack>::get(component()).http(HttpScript::new(
+        let harness = Harness::<Slack>::get(component!()).http(HttpScript::new(
             "slack.com",
             "POST",
             reply(reply_body),
@@ -724,7 +728,7 @@ fn replace_refuses_before_a_second_request() -> Result<(), Box<dyn std::error::E
             "request failed",
         ),
     ] {
-        let harness = Harness::<Slack>::get(component()).http(HttpScript::new(
+        let harness = Harness::<Slack>::get(component!()).http(HttpScript::new(
             "slack.com",
             "POST",
             reply(body),
@@ -825,7 +829,7 @@ fn replace_refuses_multi_block_markdown_before_http_without_echoing_it()
         "## Log\nmac-verify after 2026-11-07",
         "- first\n- second",
     ] {
-        let output = Harness::<Slack>::get(component())
+        let output = Harness::<Slack>::get(component!())
             .settings(json!({"canvasId":CANVAS}))
             .call(
                 "slack.canvas.replace",
@@ -846,7 +850,7 @@ fn replace_refuses_multi_block_markdown_before_http_without_echoing_it()
 #[test]
 fn section_id_as_section_match_is_searched_as_text_and_refused_not_found_after_one_lookup()
 -> Result<(), Box<dyn std::error::Error>> {
-    let harness = Harness::<Slack>::get(component()).http(HttpScript::new(
+    let harness = Harness::<Slack>::get(component!()).http(HttpScript::new(
         "slack.com",
         "POST",
         reply(json!({"ok":true,"sections":[]})),
@@ -914,7 +918,7 @@ fn native_canvas_help_says_section_match_is_text_markdown_is_one_block_and_looku
 fn read_sends_one_markdown_get_content_for_the_pinned_canvas_and_writes_its_markdown()
 -> Result<(), Box<dyn std::error::Error>> {
     let markdown = "# Plan\n## Status\nStatus: amber, synthetic.";
-    let harness = Harness::<Slack>::get(component()).http(HttpScript::new(
+    let harness = Harness::<Slack>::get(component!()).http(HttpScript::new(
         "slack.com",
         "POST",
         reply(json!({"ok":true,"content":markdown})),
@@ -983,7 +987,7 @@ fn read_refusals_fail_with_their_message_empty_stdout_and_one_request()
             "Slack returned an invalid response",
         ),
     ] {
-        let harness = Harness::<Slack>::get(component()).http(HttpScript::new(
+        let harness = Harness::<Slack>::get(component!()).http(HttpScript::new(
             "slack.com",
             "POST",
             Response {
@@ -1009,7 +1013,7 @@ fn read_refusals_fail_with_their_message_empty_stdout_and_one_request()
 fn read_over_the_harness_response_cap_is_rejected_by_the_host_not_returned()
 -> Result<(), Box<dyn std::error::Error>> {
     let content = "a".repeat(70 * 1024);
-    let harness = Harness::<Slack>::get(component()).http(HttpScript::new(
+    let harness = Harness::<Slack>::get(component!()).http(HttpScript::new(
         "slack.com",
         "POST",
         reply(json!({"ok":true,"content":content})),
@@ -1040,7 +1044,7 @@ fn read_without_a_canvas_setting_refuses_before_http() -> Result<(), Box<dyn std
         Some(json!({"canvasId":null})),
         Some(json!({"canvasId":""})),
     ] {
-        let mut harness = Harness::<Slack>::get(component());
+        let mut harness = Harness::<Slack>::get(component!());
         if let Some(settings) = settings {
             harness = harness.settings(settings);
         }
