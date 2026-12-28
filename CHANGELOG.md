@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.4.0] - 2026-12-28
+
+- Report Slack component setup failures from the calling tests (#22)
+
+## [0.3.0] - 2026-12-27
+
+- Follow the shared workflows at main (#19)
+- Release from main, without a pull request (#20)
+- Keep the first longest canvas verification run without `expect` (#21)
+
 ## [0.2.5] - 2026-12-22
 
 - New setting `postChannels`: the channel IDs `slack post` may use. A post to any other channel is refused before it is sent, and the refusal names the allowed channels and how to quote the message. Without the setting, nothing changes.
