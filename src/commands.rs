@@ -16,7 +16,7 @@ pub struct Args {
 enum Command {
     #[command(
         about = "Post TEXT to CHANNEL, optionally as a reply in the thread THREAD_TS",
-        after_help = "Quote the whole message as one argument: slack post C0123456789 \"hello world\""
+        after_help = "Slack mention and link markup such as <url|label> and <!here> is sent as plain text.\nQuote the whole message as one argument: slack post C0123456789 \"hello world\""
     )]
     Post {
         #[arg(value_name = "CHANNEL")]
