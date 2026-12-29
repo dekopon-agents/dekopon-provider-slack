@@ -1,0 +1,41 @@
+apiVersion: dekopon.dev/brokerd/v1alpha1
+socketPath: broker.sock
+providers: [slack-provider.wasm]
+policiesPath: policy.cedar
+secretMapPath: secret-map.yaml
+identities:
+  - uid: 65533
+    principal: gateway
+    actor: {type: service, principal: gateway}
+    attestor:
+      namespaces: ["drn:slack:user:t0example:*"]
+principals:
+  operator:
+    subjects: ["drn:slack:user:t0example:u0example"]
+agents:
+  notebook:
+    credentials:
+      slack: ["drn:secret:slack/bot"]
+providerSettings:
+  slack:
+    canvasId: F0SYNTHCANVAS
+    postChannels: [C0EXAMPLE01]
+capabilities:
+  slack:
+    constraints:
+      timeoutMs: 10000
+      http:
+        allowedHosts: [slack.com]
+        allowedMethods: [POST]
+        maxRequests: 1
+        maxRequestBytes: 16384
+        maxResponseBytes: 262144
+    capabilities:
+      slack.canvas.lookup: {}
+      slack.canvas.read: {}
+      slack.canvas.replace:
+        constraints:
+          timeoutMs: 15000
+          http:
+            maxRequests: 3
+      slack.post: {}
