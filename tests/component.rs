@@ -1,5 +1,5 @@
 use dekopon_broker_host::BrokerHostError;
-use dekopon_provider_sdk::provider::{Request, Response};
+use dekopon_provider_sdk::provider::{Header, Request, Response};
 use dekopon_provider_sdk::{CommandRunOutcome, EffectKind, provider};
 use dekopon_provider_sdk_testkit::{Harness, HarnessError, HttpScript, Native, Run, conformance};
 use dekopon_slack_provider::Slack;
@@ -217,31 +217,56 @@ fn post_component_escapes_ampersand_and_angle_brackets_so_text_renders_literally
 
 #[test]
 fn post_refusal_and_uncertain_response() -> Result<(), Box<dyn std::error::Error>> {
-    for (body, message) in [
+    let unreadable = "Couldn't read Slack's answer. The message may have been posted; sending it again could post it twice.";
+    let limited = Response {
+        status: 429,
+        headers: vec![],
+        body: b"hidden".to_vec(),
+    };
+    let with_delay = Response {
+        headers: vec![Header::text("Retry-After", "30")?],
+        ..limited.clone()
+    };
+    for (response, exit, message) in [
         (
-            json!({"ok":false,"error":"not_in_channel"}),
-            "Slack refused the post",
+            reply(json!({"ok":false,"error":"not_in_channel","needed":"hidden"})),
+            1,
+            "Slack refused the post: not_in_channel. Nothing was posted.",
         ),
         (
-            json!({"ok":true,"channel":"C123","ts":"broken"}),
-            "Slack result could not be verified",
+            reply(json!({"ok":false,"error":"internal_error"})),
+            5,
+            "Slack answered internal_error. The message may have been posted; sending it again could post it twice.",
         ),
         (
-            json!({"ok":true,"channel":"C123"}),
-            "Slack result could not be verified",
+            reply(json!({"ok":true,"channel":"C123","ts":"broken"})),
+            5,
+            unreadable,
+        ),
+        (reply(json!({"ok":true,"channel":"C123"})), 5, unreadable),
+        (
+            with_delay,
+            75,
+            "Slack rate limited this. Nothing was posted. Try again after 30 seconds.",
+        ),
+        (
+            limited,
+            75,
+            "Slack rate limited this. Nothing was posted. Try again later.",
         ),
     ] {
         let harness = Harness::<Slack>::get(component!()).http(HttpScript::new(
             "slack.com",
             "POST",
-            reply(body),
+            response,
         ));
         let origin = harness.origin().expect("script origin").to_owned();
         let output = harness
             .settings(json!({"baseUrl":origin}))
             .call("slack.post", json!({"channel":"C123","text":"hello"}))?;
-        assert_eq!(output.status, 1);
+        assert_eq!(output.status, exit);
         assert_eq!(output.stderr, format!("{message}\n"));
+        assert!(output.stdout.is_empty());
         assert_eq!(output.http_calls.len(), 1);
         let request = output.http_request.as_ref().expect("one request");
         assert_eq!(request.uri, format!("{origin}/api/chat.postMessage"));
@@ -252,6 +277,48 @@ fn post_refusal_and_uncertain_response() -> Result<(), Box<dyn std::error::Error
         );
         assert!(
             !request
+                .headers
+                .iter()
+                .any(|h| h.name.eq_ignore_ascii_case("authorization"))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn native_post_omits_malformed_codes_and_response_details() -> Result<(), Box<dyn std::error::Error>>
+{
+    for error in [
+        json!("a sentence"),
+        json!("code\n"),
+        json!("a".repeat(65)),
+        json!("Mixed"),
+        json!("a-b"),
+        json!(""),
+        json!(42),
+    ] {
+        let native = Native::<Slack>::new()
+            .settings(json!({"canvasId":CANVAS}))
+            .http(HttpScript::new(
+                "slack.com",
+                "POST",
+                reply(json!({"ok":false,"error":error,"warning":"hidden"})),
+            ));
+        let input = json!({"channel":"C123","text":"hello"});
+        let output = native.call("slack.post", &input.to_string());
+        assert_eq!(output.status, 1);
+        assert_eq!(
+            output.stderr,
+            "Slack refused the post. Nothing was posted.\n"
+        );
+        assert!(output.stdout.is_empty());
+        let requests = native.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].uri, "https://slack.com/api/chat.postMessage");
+        assert_eq!(requests[0].method, "POST");
+        assert_eq!(serde_json::from_slice::<Value>(&requests[0].body)?, input);
+        assert!(
+            !requests[0]
                 .headers
                 .iter()
                 .any(|h| h.name.eq_ignore_ascii_case("authorization"))
@@ -485,7 +552,7 @@ fn native_post_help_says_thread_ts_is_optional() {
 }
 
 #[test]
-fn native_post_help_says_to_quote_the_whole_message() {
+fn native_post_help_explains_plain_text_markup_and_quoting() {
     let CommandRunOutcome::Rendered { stdout, status, .. } =
         provider::command::<Slack>(&["post".into(), "--help".into()], false)
     else {
@@ -494,6 +561,8 @@ fn native_post_help_says_to_quote_the_whole_message() {
     assert_eq!(status, 0);
     assert!(
         stdout.contains(
+            "Slack mention and link markup such as <url|label> and <!here> is sent as plain text."
+        ) && stdout.contains(
             "Quote the whole message as one argument: slack post C0123456789 \"hello world\""
         ),
         "{stdout}"
@@ -631,18 +700,21 @@ fn empty_lookup_query_and_replace_match_refuse_before_http()
 #[test]
 fn zero_matches_and_inaccessible_canvas_refuse() -> Result<(), Box<dyn std::error::Error>> {
     for (reply_body, error) in [
-        (json!({"ok":true,"sections":[]}), "no matching"),
+        (
+            json!({"ok":true,"sections":[]}),
+            "no section contains that text",
+        ),
         (
             json!({"ok":false,"error":"access_denied"}),
-            "not accessible",
+            "Slack denied access to the canvas (access_denied).",
         ),
         (
             json!({"ok":false,"error":"canvas_not_found"}),
-            "not available",
+            "Slack can't find the canvas (canvas_not_found)",
         ),
         (
             json!({"ok":false,"sections":[{"id":"temp:C:one"}]}),
-            "request failed",
+            "Slack refused the request.",
         ),
     ] {
         let harness = Harness::<Slack>::get(component!()).http(HttpScript::new(
@@ -654,8 +726,9 @@ fn zero_matches_and_inaccessible_canvas_refuse() -> Result<(), Box<dyn std::erro
         let output = harness
             .settings(json!({"canvasId":CANVAS,"baseUrl":origin}))
             .call("slack.canvas.lookup", json!({"containsText":"Status"}))?;
-        assert_ne!(output.status, 0);
-        assert!(output.stderr.contains(error), "{}", output.stderr);
+        assert_eq!(output.status, 1);
+        assert_eq!(output.stderr, format!("{error}\n"));
+        assert!(output.stdout.is_empty());
         assert_eq!(output.http_calls.len(), 1);
         let request = output.http_request.as_ref().expect("one recorded request");
         assert_eq!(request.method, "POST");
@@ -693,7 +766,7 @@ fn replace_refuses_before_a_second_request() -> Result<(), Box<dyn std::error::E
             json!({"ok":true,"sections":[{"id":"one"}]}),
             0,
             1,
-            "settings",
+            "canvas settings are invalid",
         ),
         (
             json!({"canvasId":CANVAS}),
@@ -701,7 +774,15 @@ fn replace_refuses_before_a_second_request() -> Result<(), Box<dyn std::error::E
             json!({"ok":true,"sections":[{"id":"one"}]}),
             0,
             2,
-            "non-empty",
+            "input must have a non-empty value",
+        ),
+        (
+            json!({"canvasId":CANVAS}),
+            "---",
+            json!({}),
+            0,
+            2,
+            "No letter or digit in the first 64 characters of the longest plain-text run, so the edit couldn't be checked. Nothing was sent.",
         ),
         (
             json!({"canvasId":CANVAS}),
@@ -709,7 +790,7 @@ fn replace_refuses_before_a_second_request() -> Result<(), Box<dyn std::error::E
             json!({"ok":true,"sections":[]}),
             1,
             1,
-            "no matching",
+            "no section contains that text",
         ),
         (
             json!({"canvasId":CANVAS}),
@@ -717,7 +798,7 @@ fn replace_refuses_before_a_second_request() -> Result<(), Box<dyn std::error::E
             json!({"ok":true,"sections":[{"id":"one"},{"id":"two"}]}),
             1,
             1,
-            "more than one",
+            "more than one section matched",
         ),
         (
             json!({"canvasId":CANVAS}),
@@ -725,7 +806,7 @@ fn replace_refuses_before_a_second_request() -> Result<(), Box<dyn std::error::E
             json!({"ok":false,"sections":[{"id":"one"}]}),
             1,
             1,
-            "request failed",
+            "Slack refused the request.",
         ),
     ] {
         let harness = Harness::<Slack>::get(component!()).http(HttpScript::new(
@@ -741,7 +822,8 @@ fn replace_refuses_before_a_second_request() -> Result<(), Box<dyn std::error::E
             json!({"sectionMatch":"Status","markdown":markdown}),
         )?;
         assert_eq!(output.status, status);
-        assert!(output.stderr.contains(message), "{}", output.stderr);
+        assert_eq!(output.stderr, format!("{message}\n"));
+        assert!(output.stdout.is_empty());
         assert_eq!(output.http_calls.len(), expected_calls);
         if expected_calls == 1 {
             let request = output.http_request.as_ref().expect("lookup request");
@@ -863,10 +945,7 @@ fn section_id_as_section_match_is_searched_as_text_and_refused_not_found_after_o
             json!({"sectionMatch":"temp:C:synthetic0001","markdown":"New"}),
         )?;
     assert_eq!(output.status, 1);
-    assert_eq!(
-        output.stderr,
-        "no matching section or canvas not available\n"
-    );
+    assert_eq!(output.stderr, "no section contains that text\n");
     assert_eq!(output.http_calls.len(), 1);
     let request = output.http_request.as_ref().expect("lookup request");
     assert_eq!(
@@ -940,50 +1019,54 @@ fn read_sends_one_markdown_get_content_for_the_pinned_canvas_and_writes_its_mark
 #[test]
 fn read_refusals_fail_with_their_message_empty_stdout_and_one_request()
 -> Result<(), Box<dyn std::error::Error>> {
-    for (status, body, message) in [
+    for (status, body, exit, message) in [
         (
             500,
-            json!({"ok":true,"content":"x"}).to_string(),
-            "Slack request failed",
+            r#"{"ok":true,"content":"hidden"}"#,
+            1,
+            "Slack answered 500. Try again later.",
         ),
         (
             200,
-            json!({"ok":false,"error":"ratelimited"}).to_string(),
-            "Slack request failed",
+            r#"{"ok":false,"error":"ratelimited"}"#,
+            75,
+            "Slack rate limited this. Try again later.",
         ),
         (
             200,
-            json!({"ok":false,"error":"canvas_not_found"}).to_string(),
-            "no matching section or canvas not available",
+            r#"{"ok":false,"error":"canvas_not_found"}"#,
+            1,
+            "Slack can't find the canvas (canvas_not_found)",
         ),
         (
             200,
-            json!({"ok":false,"error":"canvas_deleted"}).to_string(),
-            "no matching section or canvas not available",
+            r#"{"ok":false,"error":"canvas_deleted"}"#,
+            1,
+            "Slack can't find the canvas (canvas_deleted)",
         ),
         (
             200,
-            json!({"ok":false,"error":"access_denied"}).to_string(),
-            "canvas not accessible to this credential",
+            r#"{"ok":false,"error":"access_denied"}"#,
+            1,
+            "Slack denied access to the canvas (access_denied).",
         ),
         (
             200,
-            json!({"ok":false,"error":"missing_scope"}).to_string(),
-            "canvas not accessible to this credential",
+            r#"{"ok":false,"error":"missing_scope"}"#,
+            1,
+            "Slack denied access to the canvas (missing_scope).",
         ),
         (
             200,
-            json!({"ok":false,"error":"canvas_disabled_user_team"}).to_string(),
-            "canvas not accessible to this credential",
+            r#"{"ok":false,"error":"canvas_disabled_user_team"}"#,
+            1,
+            "Slack denied access to the canvas (canvas_disabled_user_team).",
         ),
+        (200, "not json", 1, "Slack returned an invalid response"),
         (
             200,
-            "not json".to_owned(),
-            "Slack returned an invalid response",
-        ),
-        (
-            200,
-            json!({"ok":true}).to_string(),
+            r#"{"ok":true}"#,
+            1,
             "Slack returned an invalid response",
         ),
     ] {
@@ -993,14 +1076,14 @@ fn read_refusals_fail_with_their_message_empty_stdout_and_one_request()
             Response {
                 status,
                 headers: vec![],
-                body: body.into_bytes(),
+                body: body.as_bytes().to_vec(),
             },
         ));
         let origin = harness.origin().expect("script origin").to_owned();
         let output = harness
             .settings(json!({"canvasId":CANVAS,"baseUrl":origin}))
             .call("slack.canvas.read", json!({}))?;
-        assert_eq!(output.status, 1);
+        assert_eq!(output.status, exit);
         assert_eq!(output.stderr, format!("{message}\n"));
         assert!(output.stdout.is_empty());
         assert_eq!(output.http_calls.len(), 1);

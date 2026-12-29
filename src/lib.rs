@@ -2,7 +2,7 @@
 
 use dekopon_provider_sdk::provider::endpoint::Base;
 use dekopon_provider_sdk::provider::{
-    Capability, Code, Failure, Http, Proposal, Provider, Settings, Stdout, Usage,
+    Capability, Code, Failure, Http, HttpErrorCode, Proposal, Provider, Settings, Stdout, Usage,
 };
 use dekopon_provider_sdk::{EffectKind, RiskLevel};
 use schemars::JsonSchema;
@@ -246,6 +246,53 @@ impl Capability for Read {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum WriteKind {
+    Post,
+    Edit,
+}
+
+impl WriteKind {
+    fn no_effect(self) -> &'static str {
+        match self {
+            Self::Post => "Nothing was posted.",
+            Self::Edit => "Nothing was changed.",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Cause {
+    Status(u16),
+    Code(slack::SlackCode),
+    NotSent(HttpErrorCode),
+    Transport(HttpErrorCode),
+    Unreadable,
+}
+
+impl fmt::Display for Cause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Status(status) => write!(f, "Slack answered {status}."),
+            Self::Code(code) => write!(f, "Slack answered {code}."),
+            Self::Transport(HttpErrorCode::Timeout) => f.write_str("Slack didn't answer in time."),
+            Self::Transport(
+                code @ (HttpErrorCode::Dns | HttpErrorCode::Connect | HttpErrorCode::Tls),
+            ) => write!(f, "Couldn't reach Slack ({code})."),
+            Self::Transport(code) => write!(f, "Slack request failed ({code})."),
+            Self::NotSent(code) => write!(f, "The request wasn't sent ({code})."),
+            Self::Unreadable => f.write_str("Couldn't read Slack's answer."),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Refusal {
+    Status(u16),
+    Code(slack::SlackCode),
+    Unspecified,
+}
+
 #[derive(Debug)]
 pub enum SlackError {
     InvalidSettings,
@@ -253,19 +300,22 @@ pub enum SlackError {
     InvalidResponse,
     NotFound,
     Ambiguous,
-    Conflict,
-    UnknownResult,
+    NoProbe,
+    CanvasNotFound(slack::SlackCode),
+    EditingLocked,
+    RateLimited(Option<WriteKind>, Option<u64>),
+    UnknownResult(WriteKind, Cause),
     AcceptedUnverified,
     MultipleBlocks,
-    AccessDenied,
-    HttpFailed,
+    AccessDenied(slack::SlackCode),
+    HttpFailed(Option<WriteKind>, Cause),
     InvalidTimestamp(String),
     ChannelNotAllowed {
         channel: String,
         allowed: Vec<String>,
         invalid_thread_ts: Option<String>,
     },
-    PostRefused,
+    Refused(Option<WriteKind>, Refusal),
     TooLarge,
 }
 impl fmt::Display for SlackError {
@@ -274,18 +324,46 @@ impl fmt::Display for SlackError {
             Self::InvalidSettings => "canvas settings are invalid",
             Self::InvalidInput => "input must have a non-empty value",
             Self::InvalidResponse => "Slack returned an invalid response",
-            Self::NotFound => "no matching section or canvas not available",
+            Self::NotFound => "no section contains that text",
+            Self::CanvasNotFound(code) => return write!(f, "Slack can't find the canvas ({code})"),
+            Self::NoProbe => "No letter or digit in the first 64 characters of the longest plain-text run, so the edit couldn't be checked. Nothing was sent.",
             Self::Ambiguous => "more than one section matched",
-            Self::Conflict => "canvas section edit conflicts with current state",
-            Self::UnknownResult => "Slack result could not be verified",
+            Self::EditingLocked => "Another edit to this canvas is in progress (canvas_editing_locked). Nothing was changed. Try again shortly.",
+            Self::RateLimited(write, seconds) => {
+                f.write_str("Slack rate limited this.")?;
+                if let Some(kind) = write {
+                    write!(f, " {}", kind.no_effect())?;
+                }
+                return match seconds {
+                    Some(1) => f.write_str(" Try again after 1 second."),
+                    Some(n) => write!(f, " Try again after {n} seconds."),
+                    None => f.write_str(" Try again later."),
+                };
+            }
+            Self::UnknownResult(kind, cause) => {
+                write!(f, "{cause} ")?;
+                return f.write_str(match kind {
+                    WriteKind::Post => "The message may have been posted; sending it again could post it twice.",
+                    WriteKind::Edit => "The canvas may have changed. Run slack canvas read before another edit.",
+                });
+            }
             Self::AcceptedUnverified => {
                 "Slack accepted the edit but it could not be verified; run canvas read before any further edit"
             }
             Self::MultipleBlocks => {
                 "Markdown must be one block: one non-empty line, with no heading or other block beside it"
             }
-            Self::AccessDenied => "canvas not accessible to this credential",
-            Self::HttpFailed => "Slack request failed",
+            Self::AccessDenied(code) => return write!(f, "Slack denied access to the canvas ({code})."),
+            Self::HttpFailed(write, cause) => {
+                write!(f, "{cause}")?;
+                if let Some(kind) = write {
+                    return write!(f, " {}", kind.no_effect());
+                }
+                if let Cause::Status(500..=599) = cause {
+                    f.write_str(" Try again later.")?;
+                }
+                return Ok(());
+            }
             Self::InvalidTimestamp(word) => return not_a_timestamp(f, word),
             Self::ChannelNotAllowed {
                 channel,
@@ -306,7 +384,23 @@ impl fmt::Display for SlackError {
                     None => Ok(()),
                 };
             }
-            Self::PostRefused => "Slack refused the post",
+            Self::Refused(write, code) => {
+                f.write_str(match write {
+                    Some(WriteKind::Post) => "Slack refused the post",
+                    Some(WriteKind::Edit) => "Slack refused the edit",
+                    None => "Slack refused the request",
+                })?;
+                match code {
+                    Refusal::Status(status) => write!(f, ": {status}")?,
+                    Refusal::Code(code) => write!(f, ": {code}")?,
+                    Refusal::Unspecified => {}
+                }
+                f.write_str(".")?;
+                if let Some(kind) = write {
+                    write!(f, " {}", kind.no_effect())?;
+                }
+                return Ok(());
+            }
             Self::TooLarge => "canvas exceeds the response size limit",
         })
     }
@@ -324,19 +418,24 @@ impl Failure for SlackError {
     fn code(&self) -> Code {
         match self {
             Self::InvalidSettings => Code::INVALID_SETTINGS,
-            Self::InvalidInput => Code::INVALID_INPUT,
+            Self::InvalidInput | Self::NoProbe => Code::INVALID_INPUT,
             Self::InvalidResponse => Code::new("invalid-response"),
-            Self::NotFound => Code::new("not-found"),
+            Self::NotFound | Self::CanvasNotFound(_) => Code::new("not-found"),
             Self::Ambiguous => Code::new("ambiguous"),
-            Self::Conflict => Code::new("conflict"),
-            Self::UnknownResult => Code::new("unknown-result"),
-            Self::AcceptedUnverified => Code::new("accepted-unverified"),
+            Self::EditingLocked => Code::new("conflict").exiting(75),
+            Self::RateLimited(..) => Code::new("rate-limited").exiting(75),
+            Self::UnknownResult(..) => Code::new("unknown-result").exiting(5),
+            Self::AcceptedUnverified => Code::new("accepted-unverified").exiting(5),
             Self::MultipleBlocks => Code::new("multiple-blocks").exiting(2),
-            Self::AccessDenied => Code::new("access-denied"),
-            Self::HttpFailed => Code::new("http-failed"),
+            Self::AccessDenied(_) => Code::new("access-denied"),
+            Self::HttpFailed(None, Cause::Transport(HttpErrorCode::Timeout)) => {
+                Code::new("timeout").exiting(124)
+            }
+            Self::HttpFailed(..) | Self::Refused(None, _) => Code::new("http-failed"),
             Self::InvalidTimestamp(_) => Code::new("invalid-timestamp"),
             Self::ChannelNotAllowed { .. } => Code::new("channel-not-allowed"),
-            Self::PostRefused => Code::new("post-refused"),
+            Self::Refused(Some(WriteKind::Post), _) => Code::new("post-refused"),
+            Self::Refused(Some(WriteKind::Edit), _) => Code::new("edit-refused"),
             Self::TooLarge => Code::new("too-large"),
         }
     }
