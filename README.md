@@ -1,42 +1,93 @@
-# Dekopon Slack provider
+# Slack canvas and posts for Dekopon
 
-[Set up the broker for one canvas and one posting channel](examples/slack/README.md). Start with `slack canvas lookup` and `slack canvas read`. Replacement and posting each need their own opt-in.
+Gives a [Dekopon](https://github.com/dekopon-agents/dekopon) agent `slack`: read one canvas you name,
+replace one block of it, and post in the channels you list. You permit each by itself. The agent can't
+choose another canvas and never sees the token. To read or answer in the chat the agent is already in,
+use the [chat plugin](https://github.com/dekopon-agents/dekopon-provider-chat).
 
-The provider exposes `slack.canvas.lookup` (`slack canvas lookup TEXT`), returning `{canvasId,sections:[{id}]}` for **all** matching sections on the owner-pinned canvas. It makes one buffered `POST https://slack.com/api/canvases.sections.lookup` with `canvas_id` from `providerSettings.slack.canvasId` and `criteria.contains_text` from the typed input `{containsText}`. No channel or canvas ID is accepted from the caller. Zero matches fail `not-found`; empty queries fail `invalid-input` before HTTP. `ok:false` never succeeds.
+## In Slack
 
-`slack.canvas.read` (`slack canvas read`, no arguments) is a separately granted read-only capability with a closed empty input `{}`. It makes one buffered `POST /api/canvases.getContent` with `canvas_id` from the owner setting and `content_type: "markdown"`, and returns `{canvasId,markdown}` with the whole canvas as Slack renders it. Slack has no section-only read, so a caller reads, then edits one section through `slack canvas replace`, which still looks the section up fresh. Any argument, a section ID included, is a usage error. A missing or non-string `content` fails `invalid-response`. A host `response-too-large` fails `too-large`. A read never writes partial content. Canvas text is untrusted data: the provider never parses it for instructions or IDs.
+You need a Slack app with a bot token: make one as [Dekopon's guide](https://github.com/dekopon-agents/dekopon/blob/main/docs/deploy.md#slack)
+says. Under **OAuth & Permissions**, give the bot what you mean to use:
 
-`slack.canvas.replace` (`slack canvas replace SECTION_MATCH MARKDOWN`) is a separate write capability that replaces one canvas block with one block. Slack's canvas sections are blocks: a heading, a paragraph and each list item are separate sections. `SECTION_MATCH` is text that must appear in exactly one block; it is search text, not a section ID, and the IDs `slack canvas lookup` prints are for information and are not replace input. `MARKDOWN` replaces only that block, so it carries only that block's new text, never the surrounding heading or neighbouring blocks. Block rule: `MARKDOWN` must have exactly one non-blank line, where `\n` and `\r` both end a line and only spaces and tabs are blank (a line holding a no-break space is a block); two paragraphs, a heading with any other line, a list of two items, a table or a fenced code block fail `multiple-blocks` (exit 2) before HTTP, with a fixed message that echoes no input. Empty Markdown or an empty section match fail `invalid-input` before HTTP. The provider then freshly looks up `SECTION_MATCH`, requires exactly one ID (`not-found` or `ambiguous` otherwise), and sends one `POST /api/canvases.edit` with a single `replace` change naming that `section_id` and Markdown `document_content`. It makes exactly one verification lookup whose `contains_text` is drawn from the text the block renders, not its Markdown source: the leading block marker is dropped (quote `>`, heading `#`–`######`, bullet or numbered item with an optional checkbox; a divider has no text), the rest is split at inline markup (`*`, `_`, `` ` ``, `~`, `[`, `]`, `!`, `>`, `\`, `|`, `&`, `:name:` emoji, link destinations and `<…>` autolinks are dropped), and the probe is the first 64 characters of the longest remaining run. A block whose probe contains no letter or digit fails `invalid-input` before HTTP, because its edit could not be verified: a divider, an emoji or punctuation alone, or markup with nothing inside it such as `## `, `- #` or `## ##`. The probe is a best-effort reading of the rendered text; if Slack renders the block so that the probe does not find the edited section, the outcome is `accepted-unverified`, never success. Verification passes when the edited section ID is among the returned sections, whatever else also matches. Success returns `{canvasId,sectionId}`.
+- To read the canvas: `canvases:read`, and share the canvas with the bot.
+- To change it: also `canvases:write`, and share the canvas so that the bot can edit.
+- To post: `chat:write`, and invite the bot to the channel.
 
-After any failure, run `slack canvas read` before another edit. Slack's `canvases.edit` and `canvases.sections.lookup` references document no guarantee that a section ID survives `replace`; if Slack assigns a new ID, the outcome is `accepted-unverified`, never success. This is best effort, not atomic or a lost-update guarantee. Offline synthetic untouched-section comparisons are not proof of live preservation or ID stability.
+Reinstall the app after adding a permission.
 
-`slack.post` (`slack post CHANNEL TEXT [THREAD_TS]`) independently proposes typed `{channel,text,threadTs?}` and sends one `POST /api/chat.postMessage` with `channel`, `text` and optional `thread_ts`. TEXT is plain text: `&`, `<` and `>` are escaped to `&amp;`, `&lt;` and `&gt;`, so Slack mention and link markup such as `<url|label>` and `<!here>` is sent as plain text. Slack can still link bare URLs. TEXT is one argument, so quote the whole message: `slack post C0123456789 "hello world"`. Successful Slack `ok:true` returns `{channel,ts}`. A THREAD_TS that is not a Slack timestamp (`digits.6digits`) fails `invalid-timestamp` before HTTP, quoting the word and giving both ways out: leave THREAD_TS out to post at the top of the channel, or quote the whole message, since a stray word after the message or an unquoted message's second word lands there. When `postChannels` is set, a post to any other channel fails `channel-not-allowed` before HTTP, naming the channel given and every allowed one (`this agent posts to C0123456789 only`), and also naming an invalid THREAD_TS in the same message. A post grant is not a thread fence: a subject-specific broker forbid is needed for a fenced post.
+## Try it
 
-## Failures
+You need [`dekopon-brokerd` and `dekopon-console`](https://github.com/dekopon-agents/dekopon#install) 0.134.0
+or later on your path.
+Put your canvas's ID in the first line. It is the last part of the canvas's link and starts with `F`.
 
-The provider never waits or retries. For failed requests, stderr can include the HTTP status, a transport error name, Slack's `error` code (1–64 lowercase ASCII letters, digits or underscores) and a whole number of seconds from `Retry-After`. It omits all other response text, raw headers, transport messages and settings. The initial lookup in a replacement follows the read rules.
+```sh
+canvas=F0123456789
+git clone --depth 1 https://github.com/dekopon-agents/dekopon-provider-slack
+cd dekopon-provider-slack/examples/slack
+run=$(mktemp -d /tmp/slack.XXXXXXXX)
+base=https://github.com/dekopon-agents/dekopon-provider-slack/releases/latest/download
+curl -fsSL -o "$run/slack-provider.wasm" "$base/slack-provider.wasm"
+sed "s/uid: 65533/uid: $(id -u)/; s/F0SYNTHCANVAS/$canvas/" broker.yaml >"$run/broker.yaml"
+sed "s/F0SYNTHCANVAS/$canvas/" policy.cedar >"$run/policy.cedar"
+sed "s|/run/secrets|$run|" secret-map.yaml >"$run/secret-map.yaml"
+cat >"$run/agents.yaml" <<'EOF'
+apiVersion: dekopon.dev/v1alpha1
+kind: Agent
+metadata: {name: notebook}
+spec: {description: Reads one canvas, enabled: true, instructions: Read the canvas., modelClass: reasoning}
+EOF
+cd "$run" && chmod 600 * && pwd
+```
 
-| Exit | Code | When |
-| --- | --- | --- |
-| 1 | `not-found` | No section contains the search text, or Slack reports `canvas_not_found` or `canvas_deleted` on lookup or read. The message distinguishes these cases. |
-| 1 | `access-denied` | Lookup or read returned `access_denied`, `missing_scope` or `canvas_disabled_user_team`. |
-| 1 | `http-failed`, `invalid-response` | Other lookup or read failures, including a status other than 200 or 429, another Slack refusal or an invalid reply. |
-| 1 | `post-refused`, `edit-refused`, `http-failed` | A refused write, a 4xx other than 429 or a pre-send failure. Nothing was posted or changed. |
-| 2 | `invalid-input` | An empty required value or no letter or digit in the first 64 characters of the longest plain-text run. Nothing was sent. |
-| 5 | `unknown-result` | A write timed out, lost its connection, returned an unreadable answer or a status outside 200 and 4xx, or reported `fatal_error`, `internal_error` or `service_unavailable`. Sending again could duplicate a post. Run `slack canvas read` before another edit. |
-| 5 | `accepted-unverified` | Slack accepted the edit but the verification lookup failed or did not return the edited ID. Read the canvas before another edit. |
-| 75 | `rate-limited` | HTTP 429, `ratelimited` or `rate_limited`. A write had no effect. Wait the stated number of seconds, or try again later if no valid delay was supplied. |
-| 75 | `conflict` | `canvas_editing_locked` during an edit. Nothing was changed. Try again shortly. |
-| 124 | `timeout` | Slack did not answer a lookup or read in time. |
+The next command asks for the bot token, which starts with `xoxb-`. The last one keeps running. The check
+warns that nothing permits an edit or a post yet.
 
-## Settings
+```sh
+dekopon-brokerd --config broker.yaml secret set drn:secret:slack/bot
+dekopon-brokerd check --materialized broker.yaml
+dekopon-brokerd --config broker.yaml
+```
 
-| Owner-only `providerSettings.slack` | Behaviour |
-| --- | --- |
-| `canvasId` | Required for canvas calls; absent, null, empty or wrong type fails `invalid-settings` before HTTP. |
-| `postChannels` | Optional list of the channel IDs this install posts to. Absent or null, any channel is accepted. Set, a post to an unlisted channel fails `channel-not-allowed` before HTTP. An empty list, a blank entry or a non-list fails `invalid-settings` before HTTP. Exact IDs, matched as written. It mirrors, and does not replace, the broker's channel fence. |
-| `baseUrl` | Optional for all calls; defaults to `https://slack.com`. HTTPS DNS host and optional port only, no path. Invalid values fail `invalid-settings` before HTTP. Omit in production; the component fixture uses `https://slack.com:<ephemeral-port>`. |
+In a second terminal, go to the directory `pwd` printed and read the canvas.
 
-The provider resolves settings at the authorized call. No key is model-facing. Post requires neither `canvasId` nor a canvas scope. The guest never sends an authorization header. The broker injects the destination-bound credential. The [example policy](examples/slack/policy.cedar) grants access only to a synthetic principal.
+```sh
+dekopon-console run --config agents.yaml --socket "$PWD/broker.sock" \
+  --subject drn:slack:user:t0example:u0example --agent notebook 'slack canvas read'
+```
 
-Build and test with the commands in [AGENTS.md](AGENTS.md). The size options (fat LTO, `opt-level = "z"`, stripped symbols) come from `[profile.release]` in `Cargo.toml`. The SDK and testkit are both pinned to `=0.106.0`; the component is `slack-provider.wasm`. Tests use synthetic decoded JSON section IDs, synthetic canvas text and a synthetic canvas ID, not recorded Slack traffic or proof of the broker forbid. The native read → lookup → replace → read cycle over a synthetic block-per-section canvas, with a repeated heading and the replacement text also present in another block, proves what the provider sends, not Slack's live preservation of untouched sections.
+When you're done, press Ctrl-C in the first terminal and delete the directory. The token is in it.
+
+## Use your own
+
+Copy the grants from [broker.yaml](examples/slack/broker.yaml), [policy.cedar](examples/slack/policy.cedar)
+and the [secret map](examples/slack/secret-map.yaml) into your broker's files, with your own names for the
+agent, the person and the gateway, route your Slack chat to that agent in the gateway, and
+[install the plugin by its digest](https://dekopon-agents.github.io/providers/ship/#install).
+
+- To let the agent edit or post, add [replace.cedar](examples/slack/optional/replace.cedar) or
+  [post.cedar](examples/slack/optional/post.cedar).
+- Put your canvas in place of `F0SYNTHCANVAS` and your channel in place of `C0EXAMPLE01`, in **both**
+  `broker.yaml` and `policy.cedar`.
+- For posting alone, omit the `read-canvas` permit and `canvasId`, keep `postChannels` and both forbids,
+  and add only the post permit.
+- Keep the two `forbid` rules. They check each request on its way out, so the canvas and the channel hold
+  even if the plugin has a fault.
+
+## What it leaves open
+
+- If your gateway uses the same bot token, it gains these Slack permissions too, and the broker can't
+  hold that copy back.
+- What people write in the canvas goes to the agent, and can steer it.
+- An edit isn't locked. Somebody who changes the same block at the same moment can lose their change.
+- Slack doesn't promise that a block keeps its ID after an edit. When it doesn't, the agent hears that
+  Slack accepted the edit and that it couldn't be checked.
+- Permission to post covers the whole channel, inside every thread too.
+
+## Licence
+
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), as you choose.
+
+Report a security hole [privately, in the main repository](https://github.com/dekopon-agents/dekopon/security/advisories/new),
+not in a public issue.

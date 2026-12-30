@@ -351,6 +351,7 @@ pub struct ReadResult {
     markdown: String,
 }
 
+// Slack can't return one section, so this is the whole canvas.
 pub fn read(
     base: &Base,
     canvas_id: &str,
@@ -404,6 +405,7 @@ pub fn post_message(
     if let Some(word) = invalid_thread_ts {
         return Err(SlackError::InvalidTimestamp(word));
     }
+    // So <!here> and <url|label> arrive as plain text. Slack still links a bare address.
     let text = input
         .text
         .replace('&', "&amp;")
